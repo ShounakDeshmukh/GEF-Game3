@@ -326,7 +326,27 @@ int runGame() {
         if (const Brick *brick = scene.get<Brick>(e.entity)) {
           hud.score += brick->points;
           scene.destroyEntity(e.entity);
+          return;
         }
+        if (e.entity != ball) {
+          return;
+        }
+        --hud.lives;
+        if (hud.lives > 0) {
+          events.raise(
+              ev::spawnEvent{{}, ball, engine::kServerId,
+                             restingBall(scene.transform(paddle).position.x)},
+              events.now());
+        } else {
+          hud.phase = Phase::lost;
+        }
+      });
+  // The ball comes back resting on the paddle, waiting for a launch.
+  events.subscribe<ev::spawnEvent>(
+      [&](const ev::spawnEvent &e, engine::Scene &scene) {
+        scene.transform(e.entity).position = e.position;
+        scene.getRigidBody(e.entity)->velocity = {0.f, 0.f};
+        ballOnPaddle = true;
       });
   events.subscribe<restartGame>([&](const restartGame &, engine::Scene &scene) {
     destroyAll<Brick>(scene, spent);
@@ -334,6 +354,9 @@ int runGame() {
     scene.transform(paddle).position = paddleStart;
     hud = Hud{};
     releaseSparks(sparkPool, sparks);
+    events.raise(ev::spawnEvent{{}, ball, engine::kServerId,
+                                restingBall(paddleStart.x)},
+                 events.now());
   });
 
   auto onTick = [&](const engine::TickContext &ctx) {
@@ -390,8 +413,16 @@ int runGame() {
         ev::raiseCollisions(events, physics, scene, ctx.tick);
         events.run(scene, ctx.tick);
       }
+      // Raised for the next tick, so its run() respawns the ball before it
+      // moves again.
+      if (scene.transform(ball).position.y > windowHeight) {
+        events.raise(ev::deathEvent{{}, ball, 0}, ctx.tick + 1);
+      }
     }
 
+    if (scene.all<Brick>().size() == 0) {
+      hud.phase = Phase::won;
+    }
     hudSlot.publish(hud);
   };
 
