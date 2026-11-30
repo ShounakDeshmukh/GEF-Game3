@@ -65,6 +65,11 @@ constexpr float maxBounceAngle = 1.05f;
 // pass through a brick or the paddle between collision checks.
 constexpr float maxSubstep = ballSize.x / 2.f;
 
+// Left+Right (or A+D) within launchChordTicks, with the ball on the paddle,
+// launches it straight up at chordLaunchBoost times the normal speed.
+constexpr std::int64_t launchChordTicks = 4;
+constexpr float chordLaunchBoost = 1.5f;
+
 constexpr int startLives = 3;
 
 // Drawn by main outside the Scene, so they need text-cache ids no entity uses.
@@ -292,17 +297,26 @@ int runGame() {
 
   ev::eventManager events;
   ev::inputMapper keys;
+  // Both keys already move the paddle alone; together they launch instead.
+  keys.addChord({SC::SDL_SCANCODE_LEFT, SC::SDL_SCANCODE_RIGHT},
+                launchChordTicks);
+  keys.addChord({SC::SDL_SCANCODE_A, SC::SDL_SCANCODE_D}, launchChordTicks);
 
   events.subscribe<ev::inputEvent>([&](const ev::inputEvent &e, engine::Scene &) {
     const int change = e.pressed ? 1 : -1;
     switch (e.key) {
+    // The key that completed a launch chord doesn't also move the paddle.
     case SC::SDL_SCANCODE_A:
     case SC::SDL_SCANCODE_LEFT:
-      leftHeld += change;
+      if (!e.chorded) {
+        leftHeld += change;
+      }
       break;
     case SC::SDL_SCANCODE_D:
     case SC::SDL_SCANCODE_RIGHT:
-      rightHeld += change;
+      if (!e.chorded) {
+        rightHeld += change;
+      }
       break;
     case SC::SDL_SCANCODE_SPACE:
       launchPressed = launchPressed || e.pressed;
@@ -316,6 +330,15 @@ int runGame() {
       break;
     }
   });
+  events.subscribe<ev::inputChordEvent>(
+      [&](const ev::inputChordEvent &e, engine::Scene &scene) {
+        if (!e.pressed || !ballOnPaddle || hud.phase != Phase::playing) {
+          return;
+        }
+        ballOnPaddle = false;
+        scene.getRigidBody(ball)->velocity = {0.f,
+                                              -chordLaunchBoost * ballSpeed};
+      });
   // The engine detects the overlap (raiseCollisions); the bounce is game rules,
   // so it is resolved here, as in Game1 and Game2.
   events.subscribe<ev::collisionEvent>(
@@ -450,8 +473,9 @@ int runGame() {
 
   engine::SimulationThread sim(std::move(scene), gameTime, onTick);
   sim.start();
-  engine::log::info("A/D or arrows to move, Space to launch, R restart, "
-                    "P pause, 1/2/3 speed 0.5x/1x/2x, F scaling mode");
+  engine::log::info("A/D or arrows to move, Space to launch, Left+Right or "
+                    "A+D for a fast straight launch, R restart, P pause, "
+                    "1/2/3 speed 0.5x/1x/2x, F scaling mode");
 
   // main thread: input capture, time control requests and rendering.
   std::optional<engine::RenderFrame> frame;
