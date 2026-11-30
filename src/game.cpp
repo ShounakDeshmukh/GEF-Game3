@@ -34,6 +34,8 @@ constexpr std::size_t maxEntities = maxBricks + maxBalls + 1; // + the paddle
 // Explosion particles, on the game's own objectAllocator.
 constexpr std::size_t maxSparks = 128;
 
+constexpr int sparksPerBurst = 12;
+constexpr float sparkSpeed = 260.f;
 constexpr float sparkLife = 0.5f; // seconds
 constexpr glm::vec2 sparkSize{6.f, 6.f};
 constexpr engine::Color sparkColor{255, 170, 60, 255};
@@ -105,6 +107,16 @@ struct Spark {
 };
 
 using SparkAllocator = engine::memory::objectAllocator<Spark>;
+
+// A ring of sparks around center. Skips the rest once the pool is full.
+void burst(SparkAllocator &pool, std::vector<Spark *> &sparks,
+           glm::vec2 center) {
+  for (int i = 0; i < sparksPerBurst && !pool.full(); ++i) {
+    const float angle = 6.2831853f * static_cast<float>(i) / sparksPerBurst;
+    sparks.push_back(pool.create(Spark{
+        center, sparkSpeed * glm::vec2{std::cos(angle), std::sin(angle)}}));
+  }
+}
 
 void releaseSparks(SparkAllocator &pool, std::vector<Spark *> &sparks) {
   for (Spark *spark : sparks) {
@@ -325,6 +337,7 @@ int runGame() {
       [&](const ev::deathEvent &e, engine::Scene &scene) {
         if (const Brick *brick = scene.get<Brick>(e.entity)) {
           hud.score += brick->points;
+          burst(sparkPool, sparks, centerOf(scene, e.entity));
           scene.destroyEntity(e.entity);
           return;
         }
