@@ -2,6 +2,7 @@
 #include "modes.hpp"
 
 #include <engine/engine.hpp>
+#include <glm/geometric.hpp>
 
 #include <algorithm>
 #include <array>
@@ -48,6 +49,17 @@ constexpr std::array<const char *, brickRows> rowTextureFiles{
 constexpr glm::vec2 paddleSize{200.f, 54.f};
 constexpr float paddleY = windowHeight - 100.f;
 constexpr float paddleSpeed = 900.f;
+
+constexpr glm::vec2 ballSize{28.f, 28.f};
+constexpr float ballSpeed = 650.f;
+// The serve leaves the paddle this far off vertical, in radians.
+constexpr float launchAngle = 0.35f;
+// A hit at the paddle's edge sends the ball this far off vertical (about 60
+// degrees); the middle sends it straight up.
+constexpr float maxBounceAngle = 1.05f;
+// The ball moves at most this far per substep, half its size, so it can't
+// pass through a brick or the paddle between collision checks.
+constexpr float maxSubstep = ballSize.x / 2.f;
 
 constexpr int startLives = 3;
 
@@ -116,6 +128,67 @@ void destroyAll(engine::Scene &scene, std::vector<engine::EntityId> &scratch) {
   }
 }
 
+glm::vec2 centerOf(engine::Scene &scene, engine::EntityId entity) {
+  return scene.transform(entity).position +
+         scene.getCollider(entity)->size / 2.f;
+}
+
+// Where the ball sits on a paddle whose left edge is at paddleX.
+glm::vec2 restingBall(float paddleX) {
+  return {paddleX + (paddleSize.x - ballSize.x) / 2.f, paddleY - ballSize.y};
+}
+
+// The window's side and top edges are the walls.
+void bounceOffWalls(glm::vec2 &position, glm::vec2 &velocity) {
+  if (position.x < 0.f) {
+    position.x = 0.f;
+    velocity.x = std::abs(velocity.x);
+  }
+  if (position.x + ballSize.x > windowWidth) {
+    position.x = windowWidth - ballSize.x;
+    velocity.x = -std::abs(velocity.x);
+  }
+  if (position.y < 0.f) {
+    position.y = 0.f;
+    velocity.y = std::abs(velocity.y);
+  }
+}
+
+// Sends the ball back up at an angle set by where it hit the paddle.
+void bounceOffPaddle(engine::Scene &scene, engine::EntityId ball,
+                     engine::EntityId paddle) {
+  const float offset = std::clamp((centerOf(scene, ball).x -
+                                   centerOf(scene, paddle).x) /
+                                      (paddleSize.x / 2.f),
+                                  -1.f, 1.f);
+  const float angle = offset * maxBounceAngle;
+  glm::vec2 &velocity = scene.getRigidBody(ball)->velocity;
+  scene.transform(ball).position.y = paddleY - ballSize.y;
+  velocity = glm::length(velocity) * glm::vec2{std::sin(angle), -std::cos(angle)};
+}
+
+// Pushes the ball out of brick along the axis of least overlap and reflects it
+// on that axis. False if they only touch, which is no hit.
+bool reflectOffBrick(engine::Scene &scene, const engine::PhysicsSystem &physics,
+                     engine::EntityId ball, engine::EntityId brick) {
+  const engine::Rect overlap = physics.GetCollisionOverlap(scene, ball, brick);
+  if (overlap.size.x <= 0.f || overlap.size.y <= 0.f) {
+    return false;
+  }
+  glm::vec2 &position = scene.transform(ball).position;
+  glm::vec2 &velocity = scene.getRigidBody(ball)->velocity;
+  const glm::vec2 away =
+      glm::sign(centerOf(scene, ball) - centerOf(scene, brick));
+  if (overlap.size.x < overlap.size.y) {
+    position.x += away.x * overlap.size.x;
+    velocity.x = away.x * std::abs(velocity.x);
+  } else {
+    position.y += away.y * overlap.size.y;
+    velocity.y = away.y * std::abs(velocity.y);
+  }
+  return true;
+}
+
 // The wall's starting grid, centered under the HUD.
 void buildWall(engine::Scene &scene, const RowTextures &textures) {
   const float left = (windowWidth - brickColumns * brickSpacing.x +
@@ -152,6 +225,8 @@ int runGame() {
       renderer.loadFont(assetDir + "fonts/SuperBouncer.ttf", bannerFontSize);
   const engine::TextureId paddleTexture =
       renderer.loadTexture(assetDir + "png/paddle_01.png");
+  const engine::TextureId ballTexture =
+      renderer.loadTexture(assetDir + "png/ballBlue_01.png");
   RowTextures rowTextures{};
   std::ranges::transform(rowTextureFiles, rowTextures.begin(),
                          [&](const char *file) {
@@ -173,6 +248,12 @@ int runGame() {
   scene.transform(paddle).position = paddleStart;
   scene.addShape(paddle, {.size = paddleSize, .texture = paddleTexture});
   scene.addCollider(paddle, {.size = paddleSize});
+  const engine::EntityId ball = scene.createEntity();
+  scene.transform(ball).position = restingBall(paddleStart.x);
+  scene.addShape(ball, {.size = ballSize, .texture = ballTexture});
+  scene.addCollider(ball, {.size = ballSize});
+  scene.addRigidBody(ball);
+  scene.add<Ball>(ball);
 
   engine::Timeline realTime;
   engine::Timeline gameTime(realTime, ticksPerSecond);
@@ -182,7 +263,8 @@ int runGame() {
   // Held move keys per direction: A and Left both count as left.
   int leftHeld = 0;
   int rightHeld = 0;
-  bool firePressed = false; // this tick
+  bool launchPressed = false; // this tick
+  bool ballOnPaddle = true;
   std::vector<engine::EntityId> spent; // reused every tick
   Hud hud;
   SparkAllocator sparkPool(maxSparks);
@@ -206,7 +288,7 @@ int runGame() {
       rightHeld += change;
       break;
     case SC::SDL_SCANCODE_SPACE:
-      firePressed = firePressed || e.pressed;
+      launchPressed = launchPressed || e.pressed;
       break;
     case SC::SDL_SCANCODE_R:
       if (e.pressed) {
@@ -217,6 +299,35 @@ int runGame() {
       break;
     }
   });
+  // The engine detects the overlap (raiseCollisions); the bounce is game rules,
+  // so it is resolved here, as in Game1 and Game2.
+  events.subscribe<ev::collisionEvent>(
+      [&](const ev::collisionEvent &e, engine::Scene &scene) {
+        if (e.a != ball && e.b != ball) {
+          return;
+        }
+        const engine::EntityId other = e.a == ball ? e.b : e.a;
+        // Only a falling ball bounces, so it can't stick inside the paddle.
+        if (other == paddle) {
+          if (scene.getRigidBody(ball)->velocity.y > 0.f) {
+            bounceOffPaddle(scene, ball, paddle);
+          }
+          return;
+        }
+        // An earlier bounce this substep may have pushed the ball clear.
+        Brick *brick = scene.get<Brick>(other);
+        if (brick != nullptr && reflectOffBrick(scene, physics, ball, other) &&
+            --brick->hits <= 0) {
+          events.raise(ev::deathEvent{{}, other, ball}, events.now());
+        }
+      });
+  events.subscribe<ev::deathEvent>(
+      [&](const ev::deathEvent &e, engine::Scene &scene) {
+        if (const Brick *brick = scene.get<Brick>(e.entity)) {
+          hud.score += brick->points;
+          scene.destroyEntity(e.entity);
+        }
+      });
   events.subscribe<restartGame>([&](const restartGame &, engine::Scene &scene) {
     destroyAll<Brick>(scene, spent);
     buildWall(scene, rowTextures);
@@ -248,7 +359,7 @@ int runGame() {
 
     // The board freezes once the game is decided.
     if (hud.phase != Phase::playing) {
-      firePressed = false;
+      launchPressed = false;
       hudSlot.publish(hud);
       return;
     }
@@ -258,14 +369,36 @@ int runGame() {
          ctx.dt;
     x = std::clamp(x, 0.f, windowWidth - paddleSize.x);
 
-    firePressed = false;
+    if (launchPressed && ballOnPaddle) {
+      ballOnPaddle = false;
+      scene.getRigidBody(ball)->velocity =
+          ballSpeed * glm::vec2{std::sin(launchAngle), -std::cos(launchAngle)};
+    }
+    launchPressed = false;
+    if (ballOnPaddle) {
+      scene.transform(ball).position = restingBall(x);
+    } else {
+      const float distance =
+          glm::length(scene.getRigidBody(ball)->velocity) * ctx.dt;
+      const int substeps =
+          std::max(1, static_cast<int>(std::ceil(distance / maxSubstep)));
+      const float stepSeconds = ctx.dt / static_cast<float>(substeps);
+      for (int step = 0; step < substeps; ++step) {
+        physics.step(scene, stepSeconds);
+        bounceOffWalls(scene.transform(ball).position,
+                       scene.getRigidBody(ball)->velocity);
+        ev::raiseCollisions(events, physics, scene, ctx.tick);
+        events.run(scene, ctx.tick);
+      }
+    }
+
     hudSlot.publish(hud);
   };
 
   engine::SimulationThread sim(std::move(scene), gameTime, onTick);
   sim.start();
-  engine::log::info("A/D or arrows to move, R restart, P pause, 1/2/3 speed "
-                    "0.5x/1x/2x, F scaling mode");
+  engine::log::info("A/D or arrows to move, Space to launch, R restart, "
+                    "P pause, 1/2/3 speed 0.5x/1x/2x, F scaling mode");
 
   // main thread: input capture, time control requests and rendering.
   std::optional<engine::RenderFrame> frame;
