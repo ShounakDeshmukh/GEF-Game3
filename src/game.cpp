@@ -25,12 +25,29 @@ constexpr std::int64_t ticksPerSecond = 60;
 
 // Pool sizes: the most of each object ever live at once. Every Scene pool and
 // the entity pool is reserved from these before anything is created.
+constexpr int brickRows = 6;
+constexpr int brickColumns = 10;
+constexpr std::size_t maxBricks = brickRows * brickColumns;
+constexpr std::size_t maxBalls = 1;
+constexpr std::size_t maxEntities = maxBricks + maxBalls + 1; // + the paddle
 // Explosion particles, on the game's own objectAllocator.
 constexpr std::size_t maxSparks = 128;
 
 constexpr float sparkLife = 0.5f; // seconds
 constexpr glm::vec2 sparkSize{6.f, 6.f};
 constexpr engine::Color sparkColor{255, 170, 60, 255};
+
+constexpr glm::vec2 brickSize{150.f, 70.f};
+constexpr glm::vec2 brickSpacing{170.f, 82.f};
+constexpr float wallTop = 120.f;
+constexpr std::array<int, brickRows> rowPoints{50, 30, 25, 20, 15, 10};
+constexpr std::array<const char *, brickRows> rowTextureFiles{
+    "tileBlack_02.png", "tileRed_02.png",   "tileOrange_02.png",
+    "tileYellow_02.png", "tileGreen_02.png", "tileBlue_02.png"};
+
+constexpr glm::vec2 paddleSize{200.f, 54.f};
+constexpr float paddleY = windowHeight - 100.f;
+constexpr float paddleSpeed = 900.f;
 
 constexpr int startLives = 3;
 
@@ -53,6 +70,8 @@ constexpr std::array<std::pair<SC::SDL_Scancode, float>, 3> speedKeys{{
     {SC::SDL_SCANCODE_2, 1.f},
     {SC::SDL_SCANCODE_3, 2.f},
 }};
+
+using RowTextures = std::array<engine::TextureId, brickRows>;
 
 enum class Phase { playing, won, lost };
 
@@ -97,6 +116,27 @@ void destroyAll(engine::Scene &scene, std::vector<engine::EntityId> &scratch) {
   }
 }
 
+// The wall's starting grid, centered under the HUD.
+void buildWall(engine::Scene &scene, const RowTextures &textures) {
+  const float left = (windowWidth - brickColumns * brickSpacing.x +
+                      brickSpacing.x - brickSize.x) /
+                     2.f;
+  for (int row = 0; row < brickRows; ++row) {
+    for (int column = 0; column < brickColumns; ++column) {
+      const engine::EntityId brick = scene.createEntity();
+      scene.transform(brick).position = {
+          left + static_cast<float>(column) * brickSpacing.x,
+          wallTop + static_cast<float>(row) * brickSpacing.y};
+      scene.addShape(brick,
+                     {.size = brickSize,
+                      .texture = textures[static_cast<std::size_t>(row)]});
+      scene.addCollider(brick, {.size = brickSize});
+      scene.add<Brick>(brick,
+                       {.points = rowPoints[static_cast<std::size_t>(row)]});
+    }
+  }
+}
+
 } // namespace
 
 int runGame() {
@@ -110,8 +150,29 @@ int runGame() {
       renderer.loadFont(assetDir + "fonts/SuperBouncer.ttf", hudFontSize);
   const engine::FontId bannerFont =
       renderer.loadFont(assetDir + "fonts/SuperBouncer.ttf", bannerFontSize);
+  const engine::TextureId paddleTexture =
+      renderer.loadTexture(assetDir + "png/paddle_01.png");
+  RowTextures rowTextures{};
+  std::ranges::transform(rowTextureFiles, rowTextures.begin(),
+                         [&](const char *file) {
+                           return renderer.loadTexture(assetDir + "png/" + file);
+                         });
 
   engine::Scene scene;
+  // Pools first: they can only be reserved while the Scene is empty.
+  scene.reserveEntities(maxEntities);
+  scene.reservePool<Brick>(maxBricks);
+  scene.reservePool<Ball>(maxBalls);
+  scene.reservePool<engine::RigidBody>(maxBalls);
+  scene.reservePool<engine::Shape>(maxEntities);
+  scene.reservePool<engine::Collider>(maxEntities);
+
+  buildWall(scene, rowTextures);
+  constexpr glm::vec2 paddleStart{(windowWidth - paddleSize.x) / 2.f, paddleY};
+  const engine::EntityId paddle = scene.createEntity();
+  scene.transform(paddle).position = paddleStart;
+  scene.addShape(paddle, {.size = paddleSize, .texture = paddleTexture});
+  scene.addCollider(paddle, {.size = paddleSize});
 
   engine::Timeline realTime;
   engine::Timeline gameTime(realTime, ticksPerSecond);
@@ -156,7 +217,10 @@ int runGame() {
       break;
     }
   });
-  events.subscribe<restartGame>([&](const restartGame &, engine::Scene &) {
+  events.subscribe<restartGame>([&](const restartGame &, engine::Scene &scene) {
+    destroyAll<Brick>(scene, spent);
+    buildWall(scene, rowTextures);
+    scene.transform(paddle).position = paddleStart;
     hud = Hud{};
     releaseSparks(sparkPool, sparks);
   });
@@ -188,6 +252,11 @@ int runGame() {
       hudSlot.publish(hud);
       return;
     }
+
+    float &x = scene.transform(paddle).position.x;
+    x += static_cast<float>((rightHeld > 0) - (leftHeld > 0)) * paddleSpeed *
+         ctx.dt;
+    x = std::clamp(x, 0.f, windowWidth - paddleSize.x);
 
     firePressed = false;
     hudSlot.publish(hud);
