@@ -43,6 +43,8 @@ constexpr engine::Color sparkColor{255, 170, 60, 255};
 constexpr glm::vec2 brickSize{150.f, 70.f};
 constexpr glm::vec2 brickSpacing{170.f, 82.f};
 constexpr float wallTop = 120.f;
+// The top row takes two hits and turns grey after the first.
+constexpr int topRowHits = 2;
 constexpr std::array<int, brickRows> rowPoints{50, 30, 25, 20, 15, 10};
 constexpr std::array<const char *, brickRows> rowTextureFiles{
     "tileBlack_02.png", "tileRed_02.png",   "tileOrange_02.png",
@@ -217,7 +219,8 @@ void buildWall(engine::Scene &scene, const RowTextures &textures) {
                       .texture = textures[static_cast<std::size_t>(row)]});
       scene.addCollider(brick, {.size = brickSize});
       scene.add<Brick>(brick,
-                       {.points = rowPoints[static_cast<std::size_t>(row)]});
+                       {.hits = row == 0 ? topRowHits : 1,
+                        .points = rowPoints[static_cast<std::size_t>(row)]});
     }
   }
 }
@@ -237,6 +240,8 @@ int runGame() {
       renderer.loadFont(assetDir + "fonts/SuperBouncer.ttf", bannerFontSize);
   const engine::TextureId paddleTexture =
       renderer.loadTexture(assetDir + "png/paddle_01.png");
+  const engine::TextureId crackedTexture =
+      renderer.loadTexture(assetDir + "png/tileGrey_02.png");
   const engine::TextureId ballTexture =
       renderer.loadTexture(assetDir + "png/ballBlue_01.png");
   RowTextures rowTextures{};
@@ -328,8 +333,12 @@ int runGame() {
         }
         // An earlier bounce this substep may have pushed the ball clear.
         Brick *brick = scene.get<Brick>(other);
-        if (brick != nullptr && reflectOffBrick(scene, physics, ball, other) &&
-            --brick->hits <= 0) {
+        if (brick == nullptr || !reflectOffBrick(scene, physics, ball, other)) {
+          return;
+        }
+        if (--brick->hits > 0) {
+          scene.getShape(other)->texture = crackedTexture;
+        } else {
           events.raise(ev::deathEvent{{}, other, ball}, events.now());
         }
       });
