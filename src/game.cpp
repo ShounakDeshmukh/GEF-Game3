@@ -232,6 +232,7 @@ void buildWall(engine::Scene &scene, const RowTextures &textures) {
 int runGame() {
   engine::Window window("Brick Breaker", windowWidth, windowHeight);
   engine::Renderer renderer(window);
+  renderer.setScalingMode(engine::ScalingMode::Proportional);
   engine::InputHandler input;
   engine::PhysicsSystem physics(0.f);
 
