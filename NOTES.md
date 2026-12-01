@@ -33,12 +33,13 @@ Not used: networking, replay, sprite animation, the camera.
   colliders is about 1,900 pair checks per call, and the game calls it 1-2 times a tick. Almost
   all of them are brick x brick pairs that can never collide, since nothing in the wall moves.
   Something like "test this entity against everything" would cut that to 61.
-- Carried over from Game2: no text measurement (the banners use a per-character width), and
-  `RenderFrame` carries only the Scene, so sparks ride the `LatestValue<Hud>`.
+- Carried over from Game2: `RenderFrame` carries only the Scene, so sparks ride the
+  `LatestValue<Hud>`. The banners are centered with `Renderer::measureText`, added to the engine
+  after Game2 had to guess text widths.
 
 ## Size
 
-`cloc src/`: 474 lines of code in 4 files (466 C++, 8 header).
+`cloc src/`: 472 lines of code in 4 files (464 C++, 8 header).
 
 ## Reuse
 
@@ -50,19 +51,18 @@ file):
 
 | Game3 file | Lines | Kept from Game2 | New |
 |---|---|---|---|
-| `src/game.cpp` | 550 | 337 | 213 |
+| `src/game.cpp` | 546 | 333 | 213 |
 | `src/main.cpp` | 15 | 15 | 0 |
 | `src/components.hpp` | 13 | 8 | 5 |
 | `src/modes.hpp` | 4 | 3 | 1 |
-| **Total** | **582** | **363 (62%)** | **219 (38%)** |
+| **Total** | **578** | **359 (62%)** | **219 (38%)** |
 
-Against Game1 the same way (`client.cpp` -> `game.cpp`): 209 of 582 lines kept (36%).
+Against Game1 the same way (`client.cpp` -> `game.cpp`): 209 of 578 lines kept (36%).
 
 What carried over from Game2 unchanged:
 - `src/main.cpp` (the whole file), `CMakePresets.json`, `.gitignore`, and `CMakeLists.txt` apart
   from the project name;
-- the HUD handoff: `Hud`, `Phase`, `LatestValue<Hud>`, the HUD line and the win/lose banner
-  centering;
+- the HUD handoff: `Hud`, `Phase`, `LatestValue<Hud>`, the HUD line and the win/lose banner;
 - the spark system: `Spark`, `SparkAllocator`, `burst`, `releaseSparks`, and the per-tick spark
   aging loop;
 - `restartGame` and `destroyAll<T>`;

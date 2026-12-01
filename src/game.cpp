@@ -79,9 +79,6 @@ constexpr engine::EntityId bannerTextId = hudTextId - 1;
 constexpr glm::vec2 hudPosition{24.f, 24.f};
 constexpr float hudFontSize = 40.f;
 constexpr float bannerFontSize = 80.f;
-// The renderer can't measure text, so banners are centered on a per-character
-// width measured offline for SuperBouncer.
-constexpr float bannerCharWidth = 0.5f * bannerFontSize;
 constexpr float bannerY = 0.65f * windowHeight;
 constexpr engine::Color hudColor{230, 230, 255, 255};
 constexpr engine::Color hudAlertColor{255, 90, 90, 255};
@@ -534,9 +531,7 @@ int runGame() {
         renderer.drawText(
             bannerTextId,
             {.val = banner, .font = bannerFont, .color = hudAlertColor},
-            {(windowWidth -
-              static_cast<float>(banner.size()) * bannerCharWidth) /
-                 2.f,
+            {(windowWidth - renderer.measureText(bannerFont, banner).x) / 2.f,
              bannerY});
       }
     }
